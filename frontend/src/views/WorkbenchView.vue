@@ -15,6 +15,8 @@
       </div>
     </header>
 
+    <DamageMigrationPanel v-if="meta.key === 'damage_assess'" />
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -51,6 +53,14 @@
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
+              class="link"
+              type="button"
+              :data-testid="`view-row-${row.id}`"
+              @click="openDetail(row.id)"
+            >
+              查看档案
+            </button>
+            <button
               v-for="action in meta.actions"
               :key="action"
               class="link"
@@ -86,6 +96,36 @@
       </form>
     </div>
 
+    <div v-if="detailRow" class="modal-backdrop" data-testid="row-detail-modal" @click.self="detailRow = null">
+      <div class="modal" data-testid="row-detail-dialog">
+        <h3>{{ meta.entity }}档案 #{{ detailRow.id }}</h3>
+        <dl class="detail-grid">
+          <template v-for="field in meta.fields" :key="field">
+            <dt>{{ field }}</dt>
+            <dd :data-testid="`detail-field-${field}`">{{ detailRow[field] ?? '—' }}</dd>
+          </template>
+          <dt>当前状态</dt>
+          <dd>{{ detailRow.status }}</dd>
+          <template v-if="migrationProvenance">
+            <dt>迁移来源</dt>
+            <dd data-testid="detail-migration-provenance">
+              {{ migrationProvenance.unit_name }} ｜
+              旧库 {{ migrationProvenance.legacy_db }} ｜
+              旧号 <code>{{ migrationProvenance.legacy_code }}</code> ｜
+              旧称 {{ migrationProvenance.legacy_name }}
+            </dd>
+          </template>
+          <template v-for="(value, key) in extraDetailEntries" :key="key">
+            <dt>{{ key }}</dt>
+            <dd>{{ typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value ?? '—') }}</dd>
+          </template>
+        </dl>
+        <div class="page-actions">
+          <button class="btn primary" type="button" data-testid="row-detail-close" @click="detailRow = null">关闭</button>
+        </div>
+      </div>
+    </div>
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -95,6 +135,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 
 import {
   createEntry,
@@ -103,9 +144,12 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
+import { fetchJson } from '@/api/client'
+import DamageMigrationPanel from '@/components/DamageMigrationPanel.vue'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
+const route = useRoute()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
@@ -115,6 +159,43 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const detailRow = ref<EntryRow | null>(null)
+
+const extraDetailEntries = computed(() => {
+  if (!detailRow.value) return {} as Record<string, unknown>
+  const known = new Set([...meta.fields, 'id', 'status', 'pending', 'abnormal', 'migration'])
+  return Object.fromEntries(
+    Object.entries(detailRow.value).filter(([key]) => !known.has(key)),
+  ) as Record<string, unknown>
+})
+
+const migrationProvenance = computed<Record<string, string> | null>(() => {
+  const migration = detailRow.value?.migration
+  if (!migration || typeof migration !== 'object') return null
+  const meta = migration as unknown as Record<string, unknown>
+  return {
+    unit_name: String(meta.unit_name ?? ''),
+    legacy_db: String(meta.legacy_db ?? ''),
+    legacy_code: String(meta.legacy_code ?? ''),
+    legacy_name: String(meta.legacy_name ?? ''),
+  }
+})
+
+async function openDetail(id: number) {
+  try {
+    detailRow.value = await fetchJson<EntryRow>(`/api/${meta.key}/${id}`)
+  } catch {
+    // 列表里已有该行时直接用列表数据兜底
+    detailRow.value = rows.value.find((row) => Number(row.id) === id) ?? null
+  }
+}
+
+async function openFocusFromQuery() {
+  const focus = route.query.focus
+  if (focus && /^\d+$/.test(String(focus))) {
+    await openDetail(Number(focus))
+  }
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -190,5 +271,26 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  await openFocusFromQuery()
+})
 </script>
+
+<style scoped>
+.detail-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 8px 14px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.detail-grid dt { color: var(--muted); }
+.detail-grid dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.detail-grid code {
+  background: #eef2f0;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: 'IBM Plex Mono', monospace;
+}
+</style>

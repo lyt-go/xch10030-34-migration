@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.routers import ROUTERS
 from app.routers.resource import cross_router
+from app.routers.migration import router as migration_router
 from app.store import store
 
 app = FastAPI(title="文物修复保护档案系统", version="1.0.0")
@@ -38,7 +39,11 @@ def overview() -> dict[str, object]:
 # 跨模块查询路由，prefix由main.py指定，放在 /api/{module} 之前注册
 app.include_router(cross_router, prefix="/api/cross")
 
-# 资源路由含 /api/{module}，必须放在 health / overview / cross 之后注册，
+# 存量标识迁移路由（/api/migration/... 固定路径）必须先于 /api/{module} 注册，
+# 否则 migration 会被当成业务模块 key 分派。
+app.include_router(migration_router)
+
+# 资源路由含 /api/{module}，必须放在 health / overview / cross / migration 之后注册，
 # 否则固定路径会被动态路径抢先匹配。
 for module in ROUTERS:
     app.include_router(module.router)
